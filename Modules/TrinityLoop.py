@@ -285,7 +285,7 @@ class UI:
                 else:
                     channel_id = self.channel_id_layer_0
                     self.logger.log(f"Sending message to channel: {channel_id}", 'debug', 'DiscordClient')
-                    sent_message = self.client.send_message(channel_id, response)
+                    sent_message = self.client.send_message(channel_id, response, message_id=message['message_id'])
                     if sent_message:
                         self.logger.log(f"Message sent successfully. ID: {response}", 'info', 'DiscordClient')
                         # return sent_message.id
