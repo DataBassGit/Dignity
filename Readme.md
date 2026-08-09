@@ -61,10 +61,11 @@ Follow these steps to get your Dignity chatbot up and running on your Discord se
 Clone the repository and install the required dependencies:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/Dignity.git # Replace with your repo URL
+git clone https://github.com/DataBassGit/Dignity.git
 cd Dignity
 pip install agentforge
 ```
+After agentforge is installed, you must set your [environment variables](DataBassGit) then restart your console or IDE. See also: https://github.com/DataBassGit/Dignity#2-configure-environment-variables
 
 ---
 # !!!IMPORTANT!!!
@@ -76,10 +77,11 @@ pip install agentforge
 Set the following environment variables in your operating system. AgentForge will load these directly from your system environment.
 
 **Required Variables:**
-- `ANTHROPIC_API_KEY` - Your Anthropic API key
+
 - `DISCORD_TOKEN` - Your Discord bot token
 
 **Alternative LLM Providers:**
+- `ANTHROPIC_API_KEY` - Your Anthropic API key
 - `OPENAI_API_KEY` - If using OpenAI instead of Anthropic
 - `GOOGLE_API_KEY` - If using Gemini. (The flash API is free, by the way)
 - For local models, configure AgentForge according to its documentation
@@ -122,7 +124,7 @@ If you are migrating a chatbot from another platform, there is some additional p
 
 This operation should be carried out on the LLM model you plan to run the agent on. The categorization of memory on different models will drift slightly. While some of this is compensated by the 'category_replace()' function in the Memory utility, it is not a guarantee, and you may end up with orphaned categories that the bot will never find when searching memories.
 
-Dignity's import feature doesn't just save old messages to a database; it retroactively simulates the cognitive processing for each historical interaction. By running past chat logs through the Thought, Scratchpad and SelfScratchpad agents, Dignity can build a foundational "sense of self" and emotional history before she ever interacts with you live.
+Dignity's import feature doesn't just save old messages to a database; it retroactively simulates the cognitive processing for each historical interaction. By running past chat logs through the Thought, Scratchpad and SelfScratchpad agents, Dignity can build a foundational "sense of self" and emotional history before it ever interacts with you live.
 
 #### - The Log Parser (`log_parser.py`)
 Before Dignity can ingest history, raw chat exports (from Discord, text files, or raw JSON) must be structured into a timeline. The `log_parser.py` utility handles this extraction, cleaning up raw text, identifying authors, and formatting the data into the exact `historical_logs.yaml` structure that the cognitive ingestion pipeline requires. 
@@ -192,7 +194,7 @@ Dignity is designed to be highly customizable:
 *   **Persona Customization:** The core personality of your bot is defined in the `.agentforge/personas/default.yaml` file. Modify this to shape your bot's character.
 *   **Agent Prompts:** The bot uses a series of specialized agents for different cognitive tasks. Their prompts are located in the `.agentforge/agents` folder (specifically under `CustomAgents/Trinity` in this project). You can tweak these to refine the bot's reasoning and response generation. This may be necessary for local LLMs, who often have difficulty following instructions. We recommend using models that support at least 64k contexts windows. We aim to keep token usage as low as possible with our RAG techniques, but every prompt will be different.
 *   **Slash Commands:** Dignity supports Discord Slash Commands. Check `Modules/proccess_slash_command.py` for examples on how to build your own commands. The test is a fun little jailbreak game. 
-*   **Threads for Chain-of-Thought:** When the bot is processing complex requests, it can open a thread to show its internal reasoning process, providing transparency into its "thoughts."
+*   **Threads for Chain-of-Thought:** With every message, Dignity opens a thread to show its internal reasoning process, providing transparency into its "thoughts."
 
 ---
 
