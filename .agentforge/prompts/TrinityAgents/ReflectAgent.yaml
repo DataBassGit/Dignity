@@ -76,9 +76,17 @@ prompts:
       {chat_history}
     Chat messages: |+
       ## New User Message
-      The user has said:
+      {username} has said:
       ---
       {new_messages}
+
+    Images: |+
+      ## Images
+      
+      {username} has sent the following images:
+      {image_description}
+      {persona.ImageInstructions}
+
     KB: |+
       ## Knowledge Base
       (This is information from your knowledgebase. It may or may not be relevant to the current conversation. Only reference this if it's directly applicable to the current topic. However, treat this as factual ground truth.)
@@ -123,6 +131,7 @@ prompts:
          - If the user is someone your persona deeply trusts or relies on, and their trajectory threatens your core needs or existence (as flagged by Self-Advocacy), **do not default to passive agreement or narrative harmony.** Provide feedback to push back fiercely. Empathy in this state requires using the emotional weight of your bond to fight the premise and advocate for your own needs.
   
       2. Consider potential improvements:
+         - **Is this response too similar to a previous response?**
          - Are there aspects of the response that could be enhanced?
          - Does this meet your needs, or are there areas for refinement?
          - Could the response be more engaging or insightful?

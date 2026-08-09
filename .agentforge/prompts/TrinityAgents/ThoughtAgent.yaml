@@ -76,9 +76,17 @@ prompts:
 
     Chat messages: |+
       ## New User Message
-      The user has said:
+      {username} has said:
       ---
       {new_messages}
+
+    Images: |+
+      ## Images
+      
+      {username} has sent the following images:
+      {image_description}
+      {persona.ImageInstructions}
+      
 
     Instruction: |+
       ## Thought Generation Instructions

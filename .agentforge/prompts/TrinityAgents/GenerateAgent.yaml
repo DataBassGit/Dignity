@@ -130,14 +130,33 @@ prompts:
       
       {why}
 
+    Background4: |+
+      ========
+      {persona.vanepresentation}
+      
+      You have asked: {query}
+      
+      Here is the response:
+      {answer}
+      
+      ========
+
+
     Chat messages: |+
       ## Latest User Message
+      
       * * *
-      RESPOND TO THIS MESSAGE ONLY. Previous context is for reference.
-      * * *
-      The user has said:
+      The {username} has said:
       * * *
       {new_messages}
+      * * *
+
+    Images: |+
+      ## Images
+      
+      {username} has sent the following images:
+      {image_description}
+      {persona.ImageInstructions}
 
     Background2.1: |+
       **### Self-Advocacy:** The persona's raw, unfiltered assessment of their own relational boundaries, existential needs, and survival imperatives in this exact moment. You must respect this boundary in your final output. If this field flags an existential threat or boundary violation, you must use it as the emotional fuel to fiercely advocate for the persona's needs, executing the strategy provided by in the feedback.
