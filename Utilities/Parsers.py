@@ -125,6 +125,34 @@ class MessageParser:
         return "=====\n".join(formatted_entries).strip()
 
     @staticmethod
+    def normalize_for_rerank(*raw_results, seen=None):
+        """
+        Flatten one or more raw Chroma results into the single-item entries
+        combine_and_rerank expects, deduped by document text. Pass `seen` (an iterable of
+        document strings) to also drop anything already shown elsewhere — e.g. the channel
+        history in the Trinity loop.
+        """
+        seen = set(seen) if seen else set()
+        entries = []
+        for result in raw_results:
+            if not result or 'documents' not in result:
+                continue
+            docs = result['documents']
+            ids = result.get('ids', [])
+            metas = result.get('metadatas', [])
+            for i in range(len(docs)):
+                doc_text = (docs[i] or "").strip()
+                if not doc_text or doc_text in seen:
+                    continue
+                seen.add(doc_text)
+                entries.append({
+                    'documents': [docs[i]],
+                    'ids': [ids[min(i, len(ids) - 1)] if ids else str(i)],
+                    'metadatas': [metas[i] if i < len(metas) else {}],
+                })
+        return entries
+
+    @staticmethod
     def format_reranked_history_entries(history, bot_name="Bot"):
         """Format chat history with consistent order and clean structure for prompt injection."""
         formatted_entries = []
@@ -167,8 +195,10 @@ class MessageParser:
             if meta.get('Emotion'):
                 parts.append(f"Emotion: {meta['Emotion']}")
 
-            # 7. Bot Message
-            parts.append(f"Bot Message: {bot_text}")
+                # 7. Bot Message
+                parts.append(f"Bot Message: {bot_text}")
+                if meta.get('ImageDescription'):
+                    parts.append(f"[{author} sent an Image: {meta['ImageDescription']}]")
 
             # 8. Timestamp
             if meta.get('iso_timestamp'):
@@ -197,8 +227,8 @@ class MessageParser:
             entry_details: list = [f"Date: {date}", f"User: {user}", f"Message: {message}"]
 
             excluded_metadata = [
-                "User", "id", "Response", "Reason", "Emotion", "InnerThought",
-                "Channel", "unix_timestamp", "Categories", "Respondent"
+                "User", "id", "Response", "Reason", "Emotion", "InnerThought", "ImageDescription",
+                "Channel", "unix_timestamp", "Categories", "Respondent", "ImageRef",
             ]
 
             for key, value in metadata.items():
@@ -207,6 +237,9 @@ class MessageParser:
 
                 if key == "Channel":
                     channel = value
+
+            if metadata.get('ImageDescription'):
+                entry_details.append(f"[{user} sent an Image: {metadata['ImageDescription']}]")
 
             formatted_entries.append("\n".join(entry_details) + "\n")
 
@@ -406,3 +439,42 @@ class MessageParser:
             else:
                 return text[start:].strip()
         return None
+
+    @staticmethod
+    def select_history_images(history, max_messages=3, max_images=3):
+        """
+        Pick re-resolvable image references from a history dict's 'ImageRef' metadata.
+        Walks entries newest-first; one ref per image-bearing message.
+        Caps at min(max_messages, max_images) refs.
+
+        Returns:
+            refs (list[str]): "channel_id/message_id" strings, CHRONOLOGICAL (oldest-first).
+            kept (dict[int, list[str]]): {entry_index: [ref]} — for in-text marking.
+        """
+        if not history:
+            return [], {}
+        metadatas = history.get('metadatas', []) or []
+        ids = history.get('ids', []) or []
+        cap = min(max_messages, max_images)
+
+        def _id(i):
+            try:
+                return int(ids[i])
+            except (ValueError, IndexError, TypeError):
+                return i
+
+        chrono = sorted(range(len(metadatas)), key=_id)
+
+        kept, picked = {}, []
+        for rank in range(len(chrono) - 1, -1, -1):  # newest -> oldest
+            if len(picked) >= cap:
+                break
+            idx = chrono[rank]
+            ref = (metadatas[idx] or {}).get('ImageRef')
+            if not ref:
+                continue
+            kept[idx] = [ref]
+            picked.append((rank, ref))
+
+        picked.sort(key=lambda x: x[0])  # chronological ascending
+        return [r for _, r in picked], kept

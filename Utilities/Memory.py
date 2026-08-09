@@ -3,6 +3,7 @@ from agentforge.utils.logger import Logger
 from Utilities.Parsers import MessageParser
 from Utilities.Journal import Journal
 from Utilities.KB.load_kb import LoadKB
+import datetime
 
 
 class Memory:
@@ -18,6 +19,10 @@ class Memory:
             persona_file (str): Path to the persona file.
             persona_name (str): Name of the persona.
         """
+        self.bot_image_description = None
+        self.image_description = None
+        self.bot_image_urls = None
+        self.image_urls = None
         self.logger = Logger('Memory')
         self.persona_file = persona_file
         self.memory = ChromaStorage(persona_name)
@@ -104,6 +109,25 @@ class Memory:
                                 metadata=[metadata])
         pass
 
+    @staticmethod
+    def _image_meta(message, image_urls, image_description=None):
+        """
+        For an image-bearing message, store both:
+          - ImageRef: channel_id/message_id, so the blob can be re-fetched on recall (vision).
+          - ImageDescription: the model-written text anchor shown in the prompt.
+        No images -> {} (no tags).
+        """
+        if not image_urls:
+            return {}
+        meta = {}
+        channel_id = message.get('channel_id')
+        message_id = message.get('message_id')
+        if channel_id is not None and message_id is not None:
+            meta["ImageRef"] = f"{channel_id}/{message_id}"
+        if image_description:
+            meta["ImageDescription"] = image_description
+        return meta
+
     def fetch_history(self, collection_name, prefix="a", query=None, is_user_specific=False, query_size: int = 40):
         """
         Fetch and parse history for users and channels.
@@ -113,7 +137,7 @@ class Memory:
             prefix (str): Prefix for direct messages ('dm') or standard ('a'). Defaults to 'a'.
             query (str, optional): Search query for the history. Defaults to None for most recent.
             is_user_specific (bool): Chooses parser. True for user history, False for channel history.
-            query_size (int): Number of results to fetch. Defaults to 20.
+            query_size (int): Number of results to fetch. Defaults to 40.
 
         Returns:
             str: Formatted history string.
@@ -166,7 +190,8 @@ class Memory:
         self.save_scratchpad_log(self.user_message['author'], self.user_message['message'], self.response)
         self.logger.log(f"Saved all memories.", 'debug', 'Trinity')
 
-    def set_memory_info(self, message_batch: dict, cognition: dict, response: str):
+    def set_memory_info(self, message_batch: dict, cognition: dict, response: str, image_urls=None, bot_image_urls=None,
+                        image_description=None, bot_image_description=None):
         """
         Set the current memory information for processing.
 
@@ -174,11 +199,20 @@ class Memory:
             message_batch (dict): Batch of messages to process.
             cognition (dict): Current cognition state.
             response (str): Generated response.
+            image_urls (list, optional): Image URLs attached to the user's message.
+            image_urls (str, optional):
+            response (str, optional):
+            bot_image_description (str, optional):
+            image_description (str, optional):
         """
         self.message_batch = message_batch
         self.user_message = message_batch
         self.cognition = cognition
         self.response = response
+        self.image_urls = image_urls or []  # user's incoming images
+        self.bot_image_urls = bot_image_urls or []  # River's outgoing images
+        self.image_description = image_description
+        self.bot_image_description = bot_image_description
 
     def save_to_collection(self, collection_name: str, chat_message: dict, response_message: str,
                                  metadata_extra=None, respondent=None):
@@ -190,6 +224,7 @@ class Memory:
             chat_message (dict): The chat message to save.
             response_message (str): The response message to save.
             metadata_extra (dict, optional): Additional metadata to include.
+            respondent (str, optional):
         """
 
         collection_size = self.memory.search_metadata_min_max(collection_name, 'id', 'max')
@@ -235,7 +270,8 @@ class Memory:
             category_collection = self.parser.format_string(collection_name)
             self.logger.log(f"Saving Category to: {category_collection}\nMessage:\n{self.user_message}",
                             'debug', 'Memory')
-            self.save_to_collection(category_collection, self.user_message, self.response, respondent=self.persona)
+            self.save_to_collection(category_collection, self.user_message, self.response,
+                                    metadata_extra=self._image_meta(self.user_message, self.image_urls, self.image_description), respondent=self.persona)
             self.update_category_table(category)
 
     def save_channel_memory(self):
@@ -246,7 +282,7 @@ class Memory:
         collection_name = self.parser.format_string(collection_name)
         # for index, message in enumerate(self.message_batch):
         message = self.user_message
-        metadata_extra = {}
+        metadata_extra = self._image_meta(self.user_message, self.image_urls, self.image_description)
         bot_response = self.response
         self.logger.log(f"Saving Channel to: {collection_name}\nMessage:\n{message}", 'debug', 'Memory')
         self.save_to_collection(collection_name, message, bot_response, metadata_extra, respondent=self.persona)
@@ -264,8 +300,11 @@ class Memory:
         collection_name = f"a{message['channel']}_chat_history"
         collection_name = self.parser.format_string(collection_name)
         self.logger.log(f"Saving Bot Response to: {collection_name}\nMessage:\n{message}", 'debug', 'Memory')
-        self.save_to_collection(collection_name, message, self.user_message['message'], respondent=human_author)
-        self.save_to_collection('journal_log_table', message, self.user_message['message'], respondent=human_author)
+        bot_image_meta = self._image_meta(message, self.bot_image_urls, self.bot_image_description)
+        self.save_to_collection(collection_name, message, self.user_message['message'],
+                                metadata_extra=bot_image_meta, respondent=human_author)
+        self.save_to_collection('journal_log_table', message, self.user_message['message'],
+                                metadata_extra=bot_image_meta, respondent=human_author)
 
     def save_user_history(self):
         """
@@ -274,7 +313,8 @@ class Memory:
         collection_name = f"a{self.user_message['author']}_chat_history"
         collection_name = self.parser.format_string(collection_name)
         self.logger.log(f"Saving User History to: {collection_name}\nMessage:\n{self.user_message}", 'debug', 'Memory')
-        self.save_to_collection(collection_name, self.user_message, self.response)
+        self.save_to_collection(collection_name, self.user_message, self.response,
+                                metadata_extra=self._image_meta(self.user_message, self.image_urls, self.image_description))
 
     def get_current_memories(self):
         """
@@ -621,6 +661,7 @@ class Memory:
         Args:
             username (str): The username to save the scratchpad log for.
             content (str): The content to save in the scratchpad log.
+            response_message (str): The bot's response to the content
         """
         collection_name = f"scratchpad_log_{username}"
         collection_name = self.parser.format_string(collection_name)
@@ -752,8 +793,8 @@ class Memory:
             reranked['ids'], reranked['documents'], reranked['metadatas'] = zip(*zipped)
 
         formatted_results = self.parser.format_reranked_history_entries(reranked, bot_name=self.persona)
-
-        return formatted_results
+        refs, _ = self.parser.select_history_images(reranked)  # <-- the 3-cap for dynamic memory blobs; STAYS
+        return formatted_results, refs
 
     def category_replace(self, categories: str, threshold: float = 0.44):
         """
@@ -969,3 +1010,68 @@ class Memory:
             return updated_scratchpad
 
         return None
+
+    # ==========================================
+    # RECIPE ARCHITECTURE
+    # ==========================================
+
+    def write_kitchen_recipe(self, channel_name):
+        """
+        Crunch a channel's chat log into a stored recipe.
+
+        `channel_name` must be the same value used as message['channel'] elsewhere
+        (str(channel)), so it lines up with how history is saved: a{channel}_chat_history.
+        """
+        kitchen_log, raw = self.fetch_history(collection_name=channel_name)
+        if not kitchen_log:
+            return None, None
+
+        # most recent image from the channel history (newest-first, take 1) — reuses the selector
+        recent_imgs, _ = self.parser.select_history_images(raw, max_messages=1, max_images=1)
+        recipe_image = recent_imgs[0] if recent_imgs else None
+
+        from CustomAgents.Trinity.Estate.RecipeAgent import RecipeAgent
+        recipe_agent = RecipeAgent()
+        existing = ", ".join(m.get('Title', '') for _, m in self.get_recipes(limit=10))
+        result = recipe_agent.run(kitchen_log=kitchen_log, existing_recipes=existing)
+
+        recipe_text = result if isinstance(result, str) else str(result or "")
+        if not recipe_text.strip() or recipe_text.strip().upper().startswith("NO_RECIPE"):
+            return None, None
+
+        title = self.save_recipe(recipe_text, image=recipe_image)
+        self.memory.delete_collection(self.parser.format_string(f"a{channel_name}_chat_history"))
+
+        narration = f"River writes down the recipe. \n {recipe_text}"
+        self.save_channel_simple({'channel': channel_name, 'message': narration,
+                                  'author': self.persona,
+                                  'timestamp': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
+        return narration, recipe_image
+
+    def save_recipe(self, recipe_text, title=None, status="logged", image=None):
+        """Append a recipe to the recipes collection (low-level, no cognition dependency)."""
+        collection = self.parser.format_string("recipes")
+        size = self.memory.search_metadata_min_max(collection, 'id', 'max')
+        next_id = 1 if (size is None or size.get("target") is None) else size["target"] + 1
+
+        if not title:
+            title = "Untitled Recipe"
+            for ln in recipe_text.splitlines():
+                if ln.strip().lower().startswith("title:"):
+                    title = ln.split(":", 1)[1].strip()[:80]
+                    break
+
+        metadata = {"id": next_id, "Title": title, "Status": status,
+                    "Timestamp": datetime.datetime.now().isoformat()}
+        if image:
+            metadata["ImageRef"] = image  # recipe's image, scalar
+        self.memory.save_to_storage(collection_name=collection, data=[recipe_text],
+                                    ids=[str(next_id)], metadata=[metadata])
+        return title
+
+    def get_recipes(self, limit=10):
+        collection = self.parser.format_string("recipe_table")
+        data = self.memory.get_last_x_entries(collection, limit)
+        if not data or not data.get('documents'):
+            return []
+        return list(zip(data.get('documents', []), data.get('metadatas', [])))
