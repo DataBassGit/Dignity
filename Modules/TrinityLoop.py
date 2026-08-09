@@ -1,13 +1,25 @@
+from CustomAgents.Trinity.ImageDescriptionAgent import ImageDescriptionAgent
 from CustomAgents.Trinity.ThoughtAgent import ThoughtAgent
 from CustomAgents.Trinity.TheoryAgent import TheoryAgent
 from CustomAgents.Trinity.GenerateAgent import GenerateAgent
 from CustomAgents.Trinity.ReflectAgent import ReflectAgent
+from Modules.vane_module import VaneApiClient
 from agentforge.utils.logger import Logger
 from Utilities.Parsers import MessageParser
-from Utilities.KB.load_kb import LoadKB
+import re
+import datetime
+from dataclasses import asdict
+
+
+IMAGE_URL_RE = re.compile(r'https?://[^\s<>"\']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>"\']*)?', re.IGNORECASE)
+
 
 class Trinity:
     def __init__(self, memory_instance, discord_client):
+        self.history_image_urls = None
+        self.bot_image_urls = None
+        self.image_description = None
+        self.bot_image_description = None
         self.memory = memory_instance
         self.persona = self.memory.get_persona()
         self.thought = ThoughtAgent()
@@ -26,52 +38,66 @@ class Trinity:
         self.parser = MessageParser
         self.ui = UI(discord_client)
         self.response: str = ''
+        self.cognition = {}
+        self.reset_cognition()
+        self.vane_api_client = VaneApiClient()
         # Grouping agent-related instances into a dictionary
         self.agents = {
+            "image_description": ImageDescriptionAgent(),
             "thought": ThoughtAgent(),
             "theory": TheoryAgent(),
             "generate": GenerateAgent(),
             "reflect": ReflectAgent(),
         }
-
-        self.cognition = {
-            "choose": {},
-            "thought": {},
-            "theory": {},
-            "generate": {},
-            "reflect": {},
-            "kb": None,
-            "scratchpad": None,
-            "reranked_memories": None
-        }
         self.image_urls = []  # Change to store multiple URLs
-        pass
 
     def do_chat(self, message):
+        self.reset_cognition()
         self.message = message
         self.ui.channel_id_layer_0 = self.message["channel_id"]
         self.ui.current_thread_id = None  # Reset the thread ID for each new chat
+        local_timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        latest_message_formatted = (
+            f"* * *\n"
+            f"Date: {local_timestamp}\n"
+            f"User: {self.message.get('author', 'Unknown')}\n"
+            f"Message: {self.message.get('message', '')}"
+        )
 
         # Send the initial response for debugging and testing
         # initial_response = "Processing your message..."
         # self.ui.send_message(0, self.message, initial_response)
+        self.cognition['self_scratchpad'] = self.memory.get_self_scratchpad()
 
         if self.message['channel'].startswith('Direct Message'):
-            self.chat_history, self.unformatted_history = self.memory.fetch_history(collection_name=message['author'], prefix='dm')
+            self.chat_history, self.unformatted_history = self.memory.fetch_history(
+                collection_name=message['author'], prefix='dm')
+            self.history_image_urls = self.ui.client.resolve_image_refs(
+                self.memory.parser.select_history_images(self.unformatted_history)[0]
+            )[:3] if self.unformatted_history else []
         else:
             print("Fetch Channel History")
-            self.chat_history, self.unformatted_history = self.memory.fetch_history(collection_name=message['channel'])
+            self.chat_history, self.unformatted_history = self.memory.fetch_history(
+                collection_name=message['channel'])
+            self.history_image_urls = self.ui.client.resolve_image_refs(
+                self.memory.parser.select_history_images(self.unformatted_history)[0]
+            )[:3] if self.unformatted_history else []
         print("Fetch User History")
         self.user_history, self.unformatted_user_history = self.memory.fetch_history(collection_name=message['author'],
                                                       query=self.message['message'],
                                                       is_user_specific=True,
-                                                      query_size=3)
+                                                      query_size=10)
         print("Fetch DM History")
         self.dm_history, self.unformatted_dm_history = self.memory.fetch_history(collection_name=message['author'],
                                                     query=self.message['message'],
                                                     is_user_specific=True,
-                                                    query_size=3, prefix='dm')
+                                                    query_size=10, prefix='dm')
 
+        if self.chat_history:
+            self.chat_history += f"\n{latest_message_formatted}"
+        else:
+            # Fallback if the database history is completely empty
+            self.chat_history = f"Channel: {self.message.get('channel', 'Unknown')}\n{latest_message_formatted}"
         # Process image attachments
         self.image_urls = []
         if message['attachments']:
@@ -79,15 +105,47 @@ class Trinity:
                 if any(attachment.filename.lower().endswith(ext) for ext in ['.png', '.jpg', '.jpeg', '.gif', '.webp']):
                     self.image_urls.append(attachment.url)
 
+        # Describe the current image(s) through the full agent path so the describer gets
+        # scratchpad, persona, chat history and dynamic memories — and publishes to the brain.
+        self.image_description = None
+        if self.image_urls:
+            self.run_agent('image_description')
+            self.image_description = self.cognition['image_description'].get('result') or None
+            self.cognition['scratchpad'] = None
+            if self.image_description:
+                self.chat_history += f"\n[{message['author']} sent an Image: {self.image_description}]"
+
+        self.cognition['scratchpad'] = self.memory.get_scratchpad(self.message['author'])
         self.run_agent('thought')
         self.cognition['thought']["Categories"] = self.memory.category_replace(self.cognition['thought']["Categories"])
         self.memory.recall_journal_entry(self.message['message'], self.cognition['thought']["Categories"], 3)
-        self.category_memory = self.memory.recall_categories(self.message['message'], self.cognition['thought']["Categories"], 3)
-        self.cognition['scratchpad'] = self.memory.get_scratchpad(self.message['author'])
+        self.category_memory = self.memory.recall_categories(self.message['message'], self.cognition['thought']["Categories"], 10)
         self.run_agent('theory')
 
         # chat with docs RAG
         self.cognition['kb'] = self.memory.query_kb(message, self.cognition['theory'].get('What'))
+
+        # Vane query
+        vane_query = self.cognition['theory'].get("Query")
+        if vane_query and vane_query.strip():
+            try:
+                vane_instructions = self.persona.get('Vane Instructions')
+
+                # 1. Get the full object just like it comes out of the module
+                response_obj = self.vane_api_client.web_search(vane_query, vane_instructions)
+
+                # 2. Convert the ENTIRE dataclass object into a dictionary automatically
+                self.cognition["vane_response"] = asdict(response_obj)
+
+                print(self.cognition['vane_response']['answer'])
+
+                # 3. Your bracket syntax now works perfectly, and ALL data is preserved!
+                result_message = f"Vane:\n```{self.cognition['vane_response']['answer']}```"
+
+                self.ui.send_message(1, self.message, result_message)
+            except:
+                pass
+
         self.run_agent('generate')
         self.run_agent('reflect')
 
@@ -97,8 +155,8 @@ class Trinity:
         # write journal
         print("Check Journal")
         journal = self.memory.check_journal()
-        if journal:
-            self.ui.send_message(1, self.message, journal)
+        # if journal:
+        #     self.ui.send_message(1, self.message, journal)
         
         # Save message to scratchpad log
         # self.memory.save_scratchpad_log(message['author'], message['message'])
@@ -109,7 +167,19 @@ class Trinity:
         self.logger.log(f"check_scratchpad returned: {updated_scratchpad[:100] if updated_scratchpad else None}", 'debug', 'Trinity')
         if updated_scratchpad:
             scratchpad_message = f"Updated scratchpad for {self.message['author']}:\n```\n{updated_scratchpad[:500]}...\n```"
-            self.ui.send_message(1, self.message, scratchpad_message)
+            # self.ui.send_message(1, self.message, scratchpad_message)
+
+        # --- NEW: Check and update self-scratchpad if necessary ---
+        self.logger.log(f"About to check self-scratchpad...", 'debug', 'Trinity')
+        updated_self_scratchpad = self.memory.check_self_scratchpad()
+        self.logger.log(
+            f"check_self_scratchpad returned: {updated_self_scratchpad[:100] if updated_self_scratchpad else None}",
+            'debug', 'Trinity')
+        if updated_self_scratchpad:
+            # Replaced backticks with dashes to prevent UI crashes
+            self_scratchpad_message = f"Updated my internal self-scratchpad:\n```\n{updated_self_scratchpad[:500]}...\n```"
+            # self.ui.send_message(1, self.message, self_scratchpad_message)
+        # ----------------------------------------------------------
 
     def run_agent(self, agent_name):
         print(f"Running {agent_name.capitalize()}")
@@ -120,46 +190,36 @@ class Trinity:
         journals = self.memory.get_current_journals()
         agent = self.agents[agent_name]
 
-        # Rerank implementation
-        queries_list = [self.unformatted_user_history, self.unformatted_history, self.unformatted_dm_history]
-        queries = []
-        if queries_list:
-            for result in queries_list:
-                if result is not None:
-                    # Create a standardized entry for each document
-                    for i in range(len(result['documents'])):
-                        normalized_entry = {
-                            'documents': [result['documents'][i]],
-                            'ids': [result['ids'][min(i, len(result['ids']) - 1)]],
-                            'metadatas': [result['metadatas'][i]]
-                        }
-                        queries.append(normalized_entry)
-            # for i in queries_list:
-            #     if i is not None:
-            #         queries.append(i)
-        if self.category_memory is not None:
-            for result in queries_list:
-                if result is not None:
-                    # Create a standardized entry for each document
-                    for i in range(len(result['documents'])):
-                        normalized_entry = {
-                            'documents': [result['documents'][i]],
-                            'ids': [result['ids'][min(i, len(result['ids']) - 1)]],
-                            'metadatas': [result['metadatas'][i]]
-                        }
-                        queries.append(normalized_entry)
+        # --- DYNAMIC RERANKING ---
+        if agent_name in ['thought', 'theory', 'image_description']:
 
-        # This is where the rerank happens. Needs to be adjusted to Theory agent instead
-        # Should only need to run one time per loop. Currently runs each time.
-        if self.cognition['thought']:
-            query = self.cognition['thought']['Inner Thought']
-        else:
-            query = self.message['message']
-        if queries is not None and queries:
-            self.cognition['reranked_memories'] = self.memory.combine_and_rerank(queries, query, 5)
+            # 1. Targeted Deduplication (Only build this list if we are reranking)
+            seen = set(d.strip() for d in (self.unformatted_history or {}).get('documents', []))
+            queries = self.parser.normalize_for_rerank(
+                self.unformatted_user_history,
+                self.unformatted_dm_history,
+                self.category_memory,
+                seen=seen,
+            )
 
-        # agent.load_additional_data(self.messages, self.chosen_msg_index, self.chat_history,
-        #                            self.user_history, memories, self.cognition)
+            # 2. Execute Rerank
+            if queries:
+                if agent_name in ('thought', 'image_description'):
+                    query = self.message['message']
+                    self.cognition['reranked_memories'], refs = self.memory.combine_and_rerank(
+                        queries, query, 10)
+                    self.cognition['reranked_image_urls'] = self.ui.client.resolve_image_refs(refs)[:3]
+
+                elif agent_name == 'theory':
+                    query = self.cognition['thought'].get('Inner Thought', self.message['message'])
+                    self.cognition['reranked_memories'], refs = self.memory.combine_and_rerank(
+                        queries, query, 10)
+                    self.cognition['reranked_image_urls'] = self.ui.client.resolve_image_refs(refs)[:3]
+            else:
+                self.cognition['reranked_memories'] = None
+                self.cognition['reranked_image_urls'] = []  # don't let a stale rerank carry over
+        # -------------------------
+
         agent_vars = {
             'messages': self.message,
             'chat_history': self.chat_history,
@@ -167,8 +227,14 @@ class Trinity:
             'journals': journals,
             'kb': self.cognition['kb'],
             'cognition': self.cognition,
-            'image_urls': self.image_urls
+            'image_urls': self.image_urls,
         }
+        # Trinity agents get the full visual field (current + recalled blobs); the describer
+        # gets ONLY the current image, so it describes what was just sent — not recalled images.
+        if agent_name != 'image_description':
+            agent_vars['history_image_urls'] = self.history_image_urls or []
+            agent_vars['memory_image_urls'] = self.cognition.get('reranked_image_urls', [])
+
         self.cognition[agent_name] = agent.run(**agent_vars)
 
         # Send result to Brain Channel
@@ -228,12 +294,30 @@ class Trinity:
         """
         Save all memories, including the scratchpad log.
         """
-        self.memory.set_memory_info(self.message, self.cognition, self.response)
+        self.memory.set_memory_info(self.message, self.cognition, self.response,
+                                    image_urls=self.image_urls, bot_image_urls=self.bot_image_urls,
+                                    image_description=self.image_description,
+                                    bot_image_description=self.bot_image_description)
         self.memory.save_all_memory()
         self.memory.wipe_current_memories()
         self.unformatted_dm_history = None
         self.unformatted_user_history = None
         self.unformatted_history = None
+
+    def reset_cognition(self):
+        self.cognition = {
+            "choose": {},
+            "thought": {},
+            "theory": {},
+            "generate": {},
+            "reflect": {},
+            "vane_response": {},
+            "image_description": {},
+            "kb": None,
+            "scratchpad": None,
+            "self_scratchpad": None,
+            "reranked_memories": None
+        }
 
 
 class UI:
@@ -243,25 +327,35 @@ class UI:
         self.current_thread_id = None
         self.logger = Logger('DiscordClient')
 
-    def send_message(self, layer, message, response):
+    def send_message(self, layer, message, response, images=None):
+        images = list(images) if images else []
         self.logger.log(f"send_message called with layer: {layer}", 'debug', 'DiscordClient')
         self.logger.log(f"Message: {message}", 'debug', 'DiscordClient')
         self.logger.log(f"Response: {response[:100]}...", 'debug', 'DiscordClient')
 
         if layer == 0:
             try:
+                # pull any image URLs River wrote into her text, embed them, strip them from the text
+                for url in IMAGE_URL_RE.findall(response):
+                    if url not in images:
+                        images.append(url)
+                    response = response.replace(url, '')
+                response = response.strip()
+
                 if message['channel'].startswith('Direct Message'):
-                    self.client.send_dm(message['author_id'], response)
+                    self.client.send_dm(message['author_id'].id, response, images=images or None)
                 else:
                     channel_id = self.channel_id_layer_0
                     self.logger.log(f"Sending message to channel: {channel_id}", 'debug', 'DiscordClient')
-                    sent_message = self.client.send_message(channel_id, response)
+                    sent_message = self.client.send_message(channel_id, response,
+                                                            message_id=message['message_id'],
+                                                            images=images or None)
                     if sent_message:
-                        self.logger.log(f"Message sent successfully. ID: {response}", 'info', 'DiscordClient')
-                        # return sent_message.id
-                    else:
-                        self.logger.log("Failed to send message", 'error', 'DiscordClient')
-                        return None
+                        self.logger.log(f"Message sent successfully. ID: {sent_message}", 'info', 'DiscordClient')
+                        return sent_message
+                    self.logger.log("Failed to send message", 'error', 'DiscordClient')
+                    return None
+
             except Exception as e:
                 self.logger.log(f"Error in send_message (layer 0): {str(e)}", 'error', 'DiscordClient')
                 return None

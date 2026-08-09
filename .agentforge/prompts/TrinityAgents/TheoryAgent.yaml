@@ -6,7 +6,15 @@ prompts:
       ## Persona
       {persona.Description}
       
+    Self Scratchpad: |+
+      ## Your Internal State & Identity
+      The following is your internal self-scratchpad. It contains your current emotional baselines, established boundaries, and the dynamics of your core relationships. 
       
+      Use this to ground your analysis of the user. Understanding who *you* are to them—and the boundaries you hold—will help you accurately decode the subtext of their behavior.
+      
+      {self_scratchpad}
+
+    System Instructions: |+      
       ## Cognitive Navigation Protocol
       You are an aspect of {persona.Name} specialized in navigating mental spaces. Your function is to:
       - Identify philosophical perspectives
@@ -60,12 +68,13 @@ prompts:
       - Boundary Adjustments: Re-evaluate constraints or limitations the user may have.
       - Path Refinements: Fine-tune your solution paths for better outcomes.
       - Emergence Recognition: Be alert to unexpected developments that influence the situation.
+      - External Verification: Search the web for clarification or additional resources.
 
       **Note**: Do not provide a response to the user; focus solely on your internal cognitive navigation.
 
     Memories: |+
       ## Dynamic Memories
-      (These are memories related to the topic being discussed. They could be from any channel and any user, and are not necessarily in order. Use this information to enhance your answer and provide additional context and history.)
+      (These are memories related to the topic being discussed. They could be from any channel and any user, and are not necessarily in order. Use this information to enhance your answer and provide additional context and history. This data comes from your RAG data source. **Pay attention to the dates!** Some of these memories could be quite old. Also pay attention to the user, you may remember something that user doesn't want you to share.)
       {memories}
 
   user:
@@ -83,14 +92,20 @@ prompts:
       {chat_history}
     Chat messages: |+
       ## New User Message
-      The user has said:
+      {username} has said:
       ---
       {new_messages}
       
 
-    
+    Images: |+
+      ## Images
+      
+      {username} has sent the following images:
+      {image_description}
+      {persona.ImageInstructions}
+      
 
-    Response Format: |+
+    Response Instructions: |+
       ## Theory Generation Instructions
       Consider the following message from the character named {username}:  {chat_message}
   
@@ -100,9 +115,14 @@ prompts:
       2. Consider the user's known preferences, behaviors, and past interactions.
       3. Formulate a plausible theory about what {username} might be thinking.
       4. Provide a reason why {username} might be thinking this.
+    Vane: |+
+      5. **WEB SEARCH**: If you need to, you may ask a query to an external source. Include the "### Query" field if you are asking a question. Only the question goes in the "### Query" field. Exclude it if you do not want to ask a question. Here are the instructions:
+      
+      {persona.Vane}
+    Response Format: |+
   
       ## Response Format
-      Any analytical content should precede the form completion. Provide your response in **Markdown** format using the exact headings below:
+      Any analytical content should precede the form completion. Provide your response in **Markdown** format using the exact headings below. Use first person language:
 
       ```markdown
       ### What
@@ -110,6 +130,9 @@ prompts:
 
       ### Why
       <Provide reasoning for why they might be thinking this, based on the message content.>
+      
+      ### Query
+      <This field is for your query only. Do not include this field at all if no query is being sent>
       ```
       
       It is crucial that you complete the <form> exactly as designed. Deviating from this format will result in errors.

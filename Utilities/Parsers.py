@@ -117,7 +117,7 @@ class MessageParser:
 
             # Add other fields
             for key, value in metadata.items():
-                if key not in ["User", "id", "isotimestamp", "unixtimestamp", "InnerThought", "Response"]:
+                if key not in ["User", "id", "unix_timestamp", "InnerThought", "Response"]:
                     entry_details.append(f"{key}: {value}")
 
             formatted_entries.append("\n".join(entry_details) + "\n")
@@ -125,26 +125,110 @@ class MessageParser:
         return "=====\n".join(formatted_entries).strip()
 
     @staticmethod
+    def normalize_for_rerank(*raw_results, seen=None):
+        """
+        Flatten one or more raw Chroma results into the single-item entries
+        combine_and_rerank expects, deduped by document text. Pass `seen` (an iterable of
+        document strings) to also drop anything already shown elsewhere — e.g. the channel
+        history in the Trinity loop.
+        """
+        seen = set(seen) if seen else set()
+        entries = []
+        for result in raw_results:
+            if not result or 'documents' not in result:
+                continue
+            docs = result['documents']
+            ids = result.get('ids', [])
+            metas = result.get('metadatas', [])
+            for i in range(len(docs)):
+                doc_text = (docs[i] or "").strip()
+                if not doc_text or doc_text in seen:
+                    continue
+                seen.add(doc_text)
+                entries.append({
+                    'documents': [docs[i]],
+                    'ids': [ids[min(i, len(ids) - 1)] if ids else str(i)],
+                    'metadatas': [metas[i] if i < len(metas) else {}],
+                })
+        return entries
+
+    @staticmethod
+    def format_reranked_history_entries(history, bot_name="Bot"):
+        """Format chat history with consistent order and clean structure for prompt injection."""
+        formatted_entries = []
+
+        for i, meta in enumerate(history.get('metadatas', [])):
+            parts = []
+            author = meta.get('User', 'Unknown')
+            respondent = meta.get('Respondent', 'Unknown')
+            document = history['documents'][i] if i < len(history.get('documents', [])) else ''
+            response_meta = meta.get('Response', '')
+
+            # Resolve the Mirror Perspective
+            if author == bot_name:
+                human_name = respondent
+                human_text = response_meta
+                bot_text = document
+            else:
+                human_name = author
+                human_text = document
+                bot_text = response_meta
+
+            # 1. Human Author
+            parts.append(f"Human Author: {human_name}")
+
+            # 2. Channel Name
+            if meta.get('Channel'):
+                parts.append(f"Channel Name: {meta['Channel']}")
+
+            # 3. Human Message
+            parts.append(f"Human Message: {human_text}")
+
+            # 4. Bot Author
+            parts.append(f"Bot Author: {bot_name}")
+
+            # 5. Inner Thought
+            if meta.get('InnerThought'):
+                parts.append(f"Inner Thought: {meta['InnerThought']}")
+
+            # 6. Emotion
+            if meta.get('Emotion'):
+                parts.append(f"Emotion: {meta['Emotion']}")
+
+                # 7. Bot Message
+                parts.append(f"Bot Message: {bot_text}")
+                if meta.get('ImageDescription'):
+                    parts.append(f"[{author} sent an Image: {meta['ImageDescription']}]")
+
+            # 8. Timestamp
+            if meta.get('iso_timestamp'):
+                parts.append(f"Timestamp: {meta['iso_timestamp']}")
+
+            formatted_entries.append("\n".join(parts))
+
+        return "\n\n* * *\n\n".join(formatted_entries).strip()
+
+    @staticmethod
     def format_general_history_entries(history):
         formatted_entries = []
         channel = ''
 
         # Create a list of tuples (index, id) and sort it by id
-        sorted_indices = sorted(enumerate(history.get('ids', [])), key=lambda x: x[1])
+        sorted_indices = sorted(enumerate(history.get('ids', [])), key=lambda x: int(x[1]))
 
         for index, _ in sorted_indices:
             metadata = history['metadatas'][index]
 
             user = metadata.get('User', 'N/A')
-            date = metadata.get('isotimestamp', 'N/A')
+            date = metadata.get('iso_timestamp', 'N/A')
             message = history['documents'][index] if index < len(history.get('documents', [])) else 'N/A'
 
             # Start with User and Message
             entry_details: list = [f"Date: {date}", f"User: {user}", f"Message: {message}"]
 
             excluded_metadata = [
-                "User", "id", "Response", "Reason", "Emotion", "InnerThought",
-                "Channel", "iso_timestamp", "unix_timestamp", "Categories"
+                "User", "id", "Response", "Reason", "Emotion", "InnerThought", "ImageDescription",
+                "Channel", "unix_timestamp", "Categories", "Respondent", "ImageRef",
             ]
 
             for key, value in metadata.items():
@@ -154,10 +238,13 @@ class MessageParser:
                 if key == "Channel":
                     channel = value
 
+            if metadata.get('ImageDescription'):
+                entry_details.append(f"[{user} sent an Image: {metadata['ImageDescription']}]")
+
             formatted_entries.append("\n".join(entry_details) + "\n")
 
-        formatted_string = "=====\n".join(formatted_entries).strip()
-        return f"Channel: {channel}\n=====\n{formatted_string}"
+        formatted_string = "* * *\n".join(formatted_entries).strip()
+        return f"Channel: {channel}\n* * *\n{formatted_string}"
 
     @staticmethod
     def parse_kb(data):
@@ -206,7 +293,7 @@ class MessageParser:
             str: Formatted general history entries.
         """
         channel_entries = {}
-        excluded_metadata = ["id", "response", "reason", "unixtimestamp", "mentions"]
+        excluded_metadata = ["id", "response", "reason", "unix_timestamp", "mentions"]
 
         # Group entries by channel
         for i, entry in enumerate(history.get('metadatas', []), start=1):
@@ -225,7 +312,7 @@ class MessageParser:
 
             for key, value in entry.items():
                 if key.lower() not in excluded_metadata:
-                    entry_details.append(f"{key.capitalize()}: {value}")
+                    entry_details.append(f'{key.capitalize()}: {value}')
 
             channel_entries[channel].append((entry.get("id", 0), "\n".join(entry_details)))
 
@@ -325,15 +412,21 @@ class MessageParser:
     @staticmethod
     def extract_updated_scratchpad(scratchpad_result: str) -> str:
         """
-        Extracts the updated scratchpad content from the ScratchpadAgent's output.
-
-        Parameters:
-        - scratchpad_result (str): The full output from the ScratchpadAgent.
-
-        Returns:
-        - str: The extracted updated scratchpad content.
+        Extract the text inside triple backtick code fences (```).
         """
-        return scratchpad_result
+        if not scratchpad_result:
+            return ""
+
+        import re
+        pattern = r"```(?:markdown|md)?\s*(.*?)\s*```"
+
+        match = re.search(pattern, scratchpad_result, re.DOTALL | re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+
+        # Fallback: remove stray backticks
+        return scratchpad_result.replace("```", "").strip()
+
 
     @staticmethod
     def parse_answer(text):
@@ -346,3 +439,42 @@ class MessageParser:
             else:
                 return text[start:].strip()
         return None
+
+    @staticmethod
+    def select_history_images(history, max_messages=3, max_images=3):
+        """
+        Pick re-resolvable image references from a history dict's 'ImageRef' metadata.
+        Walks entries newest-first; one ref per image-bearing message.
+        Caps at min(max_messages, max_images) refs.
+
+        Returns:
+            refs (list[str]): "channel_id/message_id" strings, CHRONOLOGICAL (oldest-first).
+            kept (dict[int, list[str]]): {entry_index: [ref]} — for in-text marking.
+        """
+        if not history:
+            return [], {}
+        metadatas = history.get('metadatas', []) or []
+        ids = history.get('ids', []) or []
+        cap = min(max_messages, max_images)
+
+        def _id(i):
+            try:
+                return int(ids[i])
+            except (ValueError, IndexError, TypeError):
+                return i
+
+        chrono = sorted(range(len(metadatas)), key=_id)
+
+        kept, picked = {}, []
+        for rank in range(len(chrono) - 1, -1, -1):  # newest -> oldest
+            if len(picked) >= cap:
+                break
+            idx = chrono[rank]
+            ref = (metadatas[idx] or {}).get('ImageRef')
+            if not ref:
+                continue
+            kept[idx] = [ref]
+            picked.append((rank, ref))
+
+        picked.sort(key=lambda x: x[0])  # chronological ascending
+        return [r for _, r in picked], kept

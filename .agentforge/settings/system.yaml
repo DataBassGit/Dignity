@@ -21,19 +21,20 @@ logging:
   console_level: warning
   folder: ./logs
   files:  # Log levels: critical, error, warning, info, debug
-    AgentForge: debug
-    ModelIO: debug
-    Actions: debug
-    Results: debug
-    Trinity: debug
-    DiscordClient: debug
-    Memory: debug
-    Formatting: debug
+    AgentForge: warning
+    Actions: warning
+    Results: warning
+    Trinity: warning
+    DiscordClient: warning
+    Memory: warning
+    Formatting: warning
     agentforge: warning
     chroma_utils: warning
     model_io: debug
     promptprocessor: warning
     parsingprocessor: warning
     o7: warning
+    SelfScratchpad: warning
+    IdleApartment: warning
 paths:
   files: ./files

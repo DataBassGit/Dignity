@@ -31,6 +31,7 @@ def parse_markdown_to_dict(markdown_text):
 
     return parsed_dict
 
+
 class ChatAgent(Agent):
     parser = MessageParser
     parsing_utils = ParsingProcessor()
@@ -39,29 +40,95 @@ class ChatAgent(Agent):
     max_generation_attempts = 3  # Set the maximum number of generation attempts
 
     def process_data(self):
-        chat_message = self.template_data['messages']
-        self.template_data['new_messages'] = self.parser.format_messages(self.template_data['messages'])
-        # self.template_data['chat_history'] = chat_history
-        # self.template_data['user_history'] = user_history
-        self.template_data['chat_message'] = chat_message['message']
-        self.template_data['username'] = chat_message['author']
-        self.template_data['kb'] = self.template_data['cognition']['kb']
-        self.template_data['scratchpad'] = self.template_data['cognition']['scratchpad']
-        # self.template_data['formatted_mentions'] = chat_message['formatted_mentions']
+        # --- Message payload (optional) ---
+        # Idle/estate agents run with no Discord message; everything here degrades to
+        # None rather than crashing. The prompts only reference what they need.
+        chat_message = self.template_data.get('messages') or {}
+        self.template_data['new_messages'] = self.parser.format_messages(chat_message) if chat_message else None
+        self.template_data['chat_message'] = chat_message.get('message')
+        self.template_data['username'] = chat_message.get('author')
 
-        # self.template_data['memories'] = memories
+        # --- Cognition payload (optional sub-dicts) ---
+        cognition = self.template_data.get('cognition') or {}
+        thought = cognition.get('thought') or {}
+        theory = cognition.get('theory') or {}
+        generate = cognition.get('generate') or {}
+        reflect = cognition.get('reflect') or {}
+        vane = cognition.get('vane_response') or {}
+        image_desc_payload = cognition.get('image_description') or {}
 
-        self.template_data['emotion'] = self.template_data['cognition']['thought'].get('Emotion')
-        self.template_data['reason'] = self.template_data['cognition']['thought'].get('Reason')
-        self.template_data['thought'] = self.template_data['cognition']['thought'].get('Inner Thought')
-        self.template_data['what'] = self.template_data['cognition']['theory'].get("What", "Unknown.")
-        self.template_data['why'] = self.template_data['cognition']['theory'].get("Why", "Not enough information.")
-        self.template_data['response'] = self.template_data['cognition']['generate'].get('result')
-        self.template_data['response_commentary'] = self.template_data['cognition']['generate'].get('OptionalReflection')
-        self.template_data['choice'] = self.template_data['cognition']['reflect'].get("Choice")
-        self.template_data['reflection_reason'] = self.template_data['cognition']['reflect'].get("Reason")
-        self.template_data['feedback'] = self.template_data['cognition']['reflect'].get("Feedback")
-        self.images = self.template_data.get('image_urls', [])
+        self.template_data['kb'] = cognition.get('kb')
+        self.template_data['scratchpad'] = cognition.get('scratchpad')
+        self.template_data['emotion'] = thought.get('Emotion')
+        self.template_data['self_advocacy'] = thought.get('Self Advocacy')
+        self.template_data['reason'] = thought.get('Reason')
+        self.template_data['thought'] = thought.get('Inner Thought')
+        self.template_data['what'] = theory.get("What", "Unknown.")
+        self.template_data['why'] = theory.get("Why", "Not enough information.")
+        self.template_data['query'] = theory.get("Query")
+        self.template_data['response'] = generate.get('result')
+        self.template_data['response_commentary'] = generate.get('OptionalReflection')
+        self.template_data['choice'] = reflect.get("Choice")
+        self.template_data['reflection_reason'] = reflect.get("Reason")
+        self.template_data['feedback'] = reflect.get("Feedback")
+        self.template_data['self_scratchpad'] = cognition.get('self_scratchpad')
+        self.template_data['image_description'] = image_desc_payload.get('result')
+        self.template_data['answer'] = vane.get(
+            "answer",
+            "The response is unreadable and broken, like a glitch. Something must be causing interference."
+        )
+
+        # --- DYNAMIC ESTATE ROOM SETTING ---
+        # Chat path: infer the room from the message's channel_id.
+        # Idle path: the room is passed explicitly as `room_name`.
+        # Either way we write onto the persona dict that actually gets rendered
+        # (template_data['persona']), which on the idle path is the persona_file kwarg.
+        persona_td = self.template_data.get('persona')
+        if isinstance(persona_td, dict):
+            estate_rooms = persona_td.get('EstateRooms') or self.persona.get('EstateRooms', {})
+            explicit_room = self.template_data.get('room_name')
+            if explicit_room and explicit_room in estate_rooms:
+                room_data = estate_rooms[explicit_room]
+                persona_td['Location'] = explicit_room
+                persona_td['Setting'] = room_data.get('Description', persona_td.get('Setting'))
+            else:
+                channel_id = chat_message.get('channel_id')
+                for room_name, room_data in estate_rooms.items():
+                    if room_data.get('channel_id') == channel_id:
+                        persona_td['Location'] = room_name
+                        persona_td['Setting'] = room_data.get('Description', persona_td.get('Setting'))
+                        break
+        # -----------------------------------
+
+        # Hook for subclasses to set / adjust any additional template data before
+        # rendering. No-op by default. Override this (NOT process_data) in subclasses
+        # so they keep image handling and the standard variable wiring above.
+        self.process_custom_data()
+
+        def _ordered_unique(seq):
+            seen, out = set(), []
+            for x in seq:
+                if x and x not in seen:
+                    seen.add(x)
+                    out.append(x)
+            return out
+
+        self.images = _ordered_unique(
+            (self.template_data.get('memory_image_urls') or [])    # recalled (often older)
+            + (self.template_data.get('history_image_urls') or [])  # recent channel
+            + (self.template_data.get('image_urls') or [])          # current message — LAST
+        )
+        self.process_attachments(chat_message)
+
+    def process_custom_data(self):
+        """
+        Hook for subclasses to set additional template data before prompt rendering.
+
+        No-op by default. ChatAgent subclasses (e.g. the idle estate agents) override
+        this instead of overriding process_data, so they inherit image handling and the
+        standard variable wiring while still injecting their own context.
+        """
+        pass
 
     def parse_result(self):
         self.logger.log(f"{self.agent_name} Results:\n{self.result}", 'debug', 'o7')
@@ -70,6 +137,11 @@ class ChatAgent(Agent):
 
         while generation_attempts < max_generation_attempts:
             result_str = str(self.result)
+            # If there's a </think>, drop everything up to and including it,
+            # whether or not an opening <think> is present.
+            parts = result_str.split("</think>", 1)
+            if len(parts) == 2:
+                result_str = parts[1]
             parsing_attempts = 0
             max_attempts = self.max_parsing_attempts
 
@@ -190,9 +262,18 @@ class ChatAgent(Agent):
         Returns a list of error messages for any discrepancies found.
         """
         errors = []
+
+        # Safely parse the optional keys string from self.persona into a list
+        optional_keys = []
+        if hasattr(self, 'persona') and isinstance(self.persona, dict):
+            optional_str = self.persona.get('Optional Fields')
+            if optional_str:
+                optional_keys = [k.strip() for k in str(optional_str).split(',')]
+
         for key in expected:
             if key not in actual:
-                errors.append(f"Missing key: {path + key}")
+                if key not in optional_keys:
+                    errors.append(f"Missing key: {path + key}")
             else:
                 if isinstance(expected[key], dict) and isinstance(actual[key], dict):
                     errors.extend(self.compare_dict_keys(expected[key], actual[key], path + key + '.'))
@@ -235,3 +316,21 @@ class ChatAgent(Agent):
 
     def save_result(self):
         pass
+
+    def process_attachments(self, chat_message):
+        """
+        Collect the CURRENT message's IMAGE attachment links into
+        self.template_data['filenames'] (the '{username} has sent the following images:'
+        block). Images only, current message only; None if there are none.
+        """
+        IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
+        links = []
+        if isinstance(chat_message, dict) and isinstance(chat_message.get('attachments'), list):
+            for attachment in chat_message['attachments']:
+                url = getattr(attachment, 'url', None)
+                name = (getattr(attachment, 'filename', '') or '').lower()
+                ctype = getattr(attachment, 'content_type', '') or ''
+                if url and (ctype.startswith('image/') or name.endswith(IMAGE_EXTS)):
+                    links.append(url)
+        self.template_data['filenames'] = ", ".join(links) if links else None
+        return self.template_data['filenames']
